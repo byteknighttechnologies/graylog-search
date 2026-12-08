@@ -1,0 +1,10 @@
+services:
+  csr-graylog-gui:
+    build: .
+    container_name: csr_graylog_gui
+    restart: unless-stopped
+    env_file: .env
+    volumes:
+      - ./data:/app/data
+    ports:
+      - "8085:8080"
