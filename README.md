@@ -87,6 +87,47 @@ The portal will be available at **`http://<host-ip>:8085`**.
 
 ---
 
+---
+
+## Scaling: Multiple Graylog Streams or Instances
+
+By default, a single deployment targets one Graylog server (`GRAYLOG_URL`) and one optional stream (`GRAYLOG_STREAM_ID`). Depending on your infrastructure, choose one of the three patterns below to cover multiple streams or Graylog instances:
+
+### Option A: Query Multiple Streams on the Same Graylog Server (Zero Code Changes)
+- Leave `GRAYLOG_STREAM_ID` blank (`GRAYLOG_STREAM_ID=`) in `.env` and omit `GRAYLOG_INDEX` (or use a comma-separated index prefix if supported by your Graylog/OpenSearch setup).
+- The portal will search across all streams accessible to `GRAYLOG_TOKEN`.
+
+### Option B: Run Isolated Portal Containers per Stream or Graylog Server (Zero Code Changes)
+Deploy separate Compose projects with distinct environment files, SQLite volumes, and host ports:
+
+1. Create a second deployment directory (e.g. `csr-graylog-instance2/`) with its own `.env` pointing to the second `GRAYLOG_URL` / `GRAYLOG_TOKEN` / `GRAYLOG_STREAM_ID`.
+2. Update `docker-compose.yml` in the second directory with a unique `container_name`, local `./data` mount, and host port:
+```yaml
+services:
+  csr-graylog-gui-2:
+    build: .
+    container_name: csr_graylog_gui_2
+    restart: unless-stopped
+    env_file: .env
+    volumes:
+      - ./data:/app/data
+    ports:
+      - "8086:8080"
+```
+3. Start the second stack with `sudo docker compose up -d --build`.
+
+### Option C: Add Multi-Stream / Multi-Instance Selector Support to the App
+To let CSRs switch between multiple Graylog servers or streams from a single UI dropdown:
+
+1. **Backend (`main.py`):**
+   - Replace the single `GRAYLOG_URL` / `GRAYLOG_TOKEN` / `GRAYLOG_STREAM_ID` env vars with a JSON-encoded `GRAYLOG_SOURCES` variable (or a SQLite `sources` table managed via `/api/sources`), storing `id`, `name`, `url`, `token`, `stream_id`, and `index` per target.
+   - Add an authenticated `GET /api/sources` endpoint returning source `id` and `name` labels (never exposing API tokens to the browser).
+   - Accept a `source_id` query parameter on `/api/search` and `/api/export` so `query_graylog()` routes each request to the matching Graylog base URL, token, and stream filter.
+2. **Frontend (`static/index.html`):**
+   - Add a **Log Source / Stream** `<select>` dropdown to `#searchForm`, populated from `GET /api/sources` on login, and pass `source_id` in `/api/search` and `/api/export` requests.
+
+---
+
 ## License
 
 This project is licensed under the [MIT License](LICENSE).
