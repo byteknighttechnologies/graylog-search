@@ -113,7 +113,7 @@
 
       <div id="suspendedBanner" class="suspended-banner hidden">
         <div>
-          <strong>SUSPENDED SUBSCRIBER DETECTED:</strong> IP address in <span class="mono">10.250.0.0/16</span> observed (<span id="suspendedIpsList" class="mono"></span>).
+          <strong>SUSPENDED SUBSCRIBER DETECTED:</strong> IP address in <span id="suspendedBannerPool" class="mono">10.250.0.0/16</span> observed (<span id="suspendedIpsList" class="mono"></span>).
         </div>
         <span class="badge-suspended">SUSPENDED POOL</span>
       </div>
@@ -193,9 +193,19 @@
   <div id="usersModal" class="modal-backdrop hidden">
     <div class="card modal-box">
       <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:14px;">
-        <h3 style="margin:0;">Manage CSR Accounts</h3>
+        <h3 style="margin:0;">Admin Settings &amp; CSR Accounts</h3>
         <button id="closeModalBtn" style="background:none; font-size:20px; color:#64748b; padding:0 6px;">&times;</button>
       </div>
+      <form id="suspendedPoolForm" style="background:#f8fafc; border:1px solid #e2e8f0; border-radius:6px; padding:12px; margin-bottom:16px;">
+        <label style="display:block; font-size:12px; font-weight:700; color:#334155; margin-bottom:4px;">Suspended Subscriber Address Pool (IPv4 CIDR)</label>
+        <div style="font-size:11px; color:#64748b; margin-bottom:8px;">Supports single or comma-separated subnets (e.g. <code>10.250.0.0/16</code> or <code>10.250.0.0/16, 172.16.50.0/24</code>).</div>
+        <div style="display:flex; gap:8px;">
+          <input id="suspendedPoolInput" type="text" placeholder="10.250.0.0/16" required style="flex:1; font-family:monospace;" />
+          <button type="submit" class="btn-primary" style="padding:6px 14px; white-space:nowrap;">Save Pool</button>
+        </div>
+        <div id="poolSaveMsg" style="font-size:12px; margin-top:6px;" class="hidden"></div>
+      </form>
+      <div style="font-size:12px; font-weight:700; color:#334155; margin-bottom:8px;">CSR User Accounts</div>
       <form id="createUserForm" style="display:flex; flex-wrap:wrap; gap:8px; margin-bottom:16px; padding-bottom:16px; border-bottom:1px solid #e2e8f0;">
         <input id="newUsername" type="text" placeholder="Username" required style="flex:1; min-width:110px;" />
         <input id="newPassword" type="password" placeholder="Password" required style="flex:1; min-width:110px;" />
@@ -225,8 +235,52 @@
     let lastSearchMeta = null;
     let currentOffset = 0;
 
+    let suspendedPoolLabel = "10.250.0.0/16";
+    let suspendedCidrs = [{ network: (10 << 24 | 250 << 16) >>> 0, mask: (0xffffffff << 16) >>> 0 }];
+
+    function ipv4ToInt(ip) {
+      const parts = ip.split(".").map(Number);
+      if (parts.length !== 4 || parts.some(n => isNaN(n) || n < 0 || n > 255)) return null;
+      return (((parts[0] << 24) | (parts[1] << 16) | (parts[2] << 8) | parts[3]) >>> 0);
+    }
+
+    function parseCidrs(cidrStr) {
+      const parsed = [];
+      for (const raw of (cidrStr || "").split(",")) {
+        const item = raw.trim();
+        if (!item) continue;
+        const [ipPart, prefixPart] = item.split("/");
+        const ipInt = ipv4ToInt(ipPart);
+        const prefix = prefixPart === undefined ? 32 : parseInt(prefixPart, 10);
+        if (ipInt === null || isNaN(prefix) || prefix < 0 || prefix > 32) continue;
+        const mask = prefix === 0 ? 0 : ((0xffffffff << (32 - prefix)) >>> 0);
+        parsed.push({ network: (ipInt & mask) >>> 0, mask });
+      }
+      return parsed;
+    }
+
+    function applySuspendedPool(poolStr) {
+      suspendedPoolLabel = poolStr || "10.250.0.0/16";
+      const parsed = parseCidrs(suspendedPoolLabel);
+      if (parsed.length > 0) suspendedCidrs = parsed;
+      const bannerEl = document.getElementById("suspendedBannerPool");
+      if (bannerEl) bannerEl.textContent = suspendedPoolLabel;
+      const inputEl = document.getElementById("suspendedPoolInput");
+      if (inputEl) inputEl.value = suspendedPoolLabel;
+    }
+
+    async function loadSuspendedPool() {
+      const res = await fetch("/api/settings/suspended-pool");
+      if (res.ok) {
+        const data = await res.json();
+        applySuspendedPool(data.suspended_pool);
+      }
+    }
+
     function isSuspendedIp(ip) {
-      return /^10\.250\.\d{1,3}\.\d{1,3}$/.test(ip);
+      const ipInt = ipv4ToInt(ip);
+      if (ipInt === null) return false;
+      return suspendedCidrs.some(c => ((ipInt & c.mask) >>> 0) === c.network);
     }
 
     function extractIps(text) {
@@ -262,6 +316,7 @@
       document.getElementById("currentUsername").textContent = currentUser.username;
       document.getElementById("manageUsersBtn").classList.toggle("hidden", !currentUser.is_admin);
       setDefaultTimestamps();
+      loadSuspendedPool();
     }
 
     document.getElementById("loginForm").addEventListener("submit", async (e) => {
@@ -438,7 +493,7 @@
       fullData.messages.forEach(r => {
         const ts = (r.timestamp || "").replace(/"/g, '""');
         const msg = (r.message || "").replace(/"/g, '""');
-        const status = extractIps(r.message).some(isSuspendedIp) ? "SUSPENDED (10.250.0.0/16)" : "ACTIVE";
+        const status = extractIps(r.message).some(isSuspendedIp) ? `SUSPENDED (${suspendedPoolLabel})` : "ACTIVE";
         lines.push(`"${ts}","${status}","${msg}"`);
       });
       const blob = new Blob([lines.join("\n")], { type: "text/csv;charset=utf-8;" });
@@ -536,11 +591,11 @@
       let diagnosisStyle = "background:#f0fdf4; border-color:#86efac; color:#166534;";
 
       if (suspendedIps.size > 0 && activeIps.size === 0) {
-        diagnosisTitle = "ACCOUNT SUSPENDED (10.250.0.0/16 Walled-Garden IP Pool)";
+        diagnosisTitle = "ACCOUNT SUSPENDED (${suspendedPoolLabel} Walled-Garden IP Pool)";
         diagnosisDetail = `Device is exclusively receiving suspended IP address(es) (${[...suspendedIps].join(", ")}). Connectivity is restricted by billing/administrative suspension rather than a physical line fault.`;
         diagnosisStyle = "background:#fef2f2; border-color:#f87171; color:#991b1b;";
       } else if (suspendedIps.size > 0 && activeIps.size > 0) {
-        diagnosisTitle = "SUSPENSION TRANSITION DETECTED (Mixed Active & 10.250.0.0/16 IPs)";
+        diagnosisTitle = "SUSPENSION TRANSITION DETECTED (Mixed Active & ${suspendedPoolLabel} IPs)";
         diagnosisDetail = `Device received both active IP(s) (${[...activeIps].join(", ")}) and suspended pool IP(s) (${[...suspendedIps].join(", ")}) during this timeframe—indicating a suspension applied or lifted mid-window.`;
         diagnosisStyle = "background:#fffbeb; border-color:#fcd34d; color:#92400e;";
       } else if (avgLeaseSec !== null && avgLeaseSec < 120 && assignedCount >= 5) {
@@ -594,7 +649,7 @@
 
       const summaryCards = `
         <div class="stat"><div class="lbl">Analyzed Events</div><div class="val">${fullData.fetched_count} <span style="font-size:11px;font-weight:400;color:#64748b;">(of ${fullData.total_results})</span></div></div>
-        <div class="stat"><div class="lbl">Account IP Status</div><div class="val" style="color:${suspendedIps.size ? "#dc2626" : "#059669"};">${suspendedIps.size ? "SUSPENDED (10.250/16)" : "ACTIVE POOL"}</div></div>
+        <div class="stat"><div class="lbl">Account IP Status</div><div class="val" style="color:${suspendedIps.size ? "#dc2626" : "#059669"};">${suspendedIps.size ? `SUSPENDED (${escapeHtml(suspendedPoolLabel)})` : "ACTIVE POOL"}</div></div>
         ${(assignedCount || deassignedCount) ? `
           <div class="stat"><div class="lbl">DHCP Lease Cycles</div><div class="val">${assignedCount} In / ${deassignedCount} Out${avgLeaseSec !== null ? ` <span style="font-size:11px;font-weight:400;color:#64748b;">(avg ${formatDuration(avgLeaseSec)})</span>` : ""}</div></div>
         ` : ""}
@@ -684,8 +739,33 @@
 
     const modal = document.getElementById("usersModal");
     document.getElementById("manageUsersBtn").addEventListener("click", () => {
+      document.getElementById("poolSaveMsg").classList.add("hidden");
       modal.classList.remove("hidden");
+      loadSuspendedPool();
       loadUsers();
+    });
+
+    document.getElementById("suspendedPoolForm").addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const msgEl = document.getElementById("poolSaveMsg");
+      msgEl.classList.add("hidden");
+      const val = document.getElementById("suspendedPoolInput").value.trim();
+      const res = await fetch("/api/settings/suspended-pool", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ suspended_pool: val }),
+      });
+      const data = await res.json();
+      if (res.ok) {
+        applySuspendedPool(data.suspended_pool);
+        msgEl.style.color = "#059669";
+        msgEl.textContent = `Saved active suspended pool: ${data.suspended_pool}`;
+        msgEl.classList.remove("hidden");
+      } else {
+        msgEl.style.color = "#dc2626";
+        msgEl.textContent = data.detail || "Failed to update pool";
+        msgEl.classList.remove("hidden");
+      }
     });
     document.getElementById("closeModalBtn").addEventListener("click", () => modal.classList.add("hidden"));
 

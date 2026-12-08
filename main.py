@@ -2,6 +2,7 @@ import os
 import sqlite3
 import hashlib
 import secrets
+import ipaddress
 import httpx
 from fastapi import FastAPI, Query, HTTPException, Request, Depends
 from fastapi.staticfiles import StaticFiles
@@ -21,6 +22,7 @@ GRAYLOG_INDEX = os.getenv("GRAYLOG_INDEX", "").strip()
 
 ADMIN_USER = os.getenv("ADMIN_USER", "admin")
 ADMIN_PASS = os.getenv("ADMIN_PASS", "admin123")
+DEFAULT_SUSPENDED_POOL = os.getenv("DEFAULT_SUSPENDED_POOL", "10.250.0.0/16")
 
 DB_PATH = "/app/data/users.db"
 os.makedirs("/app/data", exist_ok=True)
@@ -43,6 +45,18 @@ def verify_password(password: str, stored: str) -> bool:
     except ValueError:
         return False
 
+def normalize_cidrs(raw: str) -> str:
+    parts = [p.strip() for p in raw.split(",") if p.strip()]
+    if not parts:
+        raise ValueError("At least one valid IPv4 CIDR block is required (e.g. 10.250.0.0/16)")
+    normalized = []
+    for part in parts:
+        net = ipaddress.ip_network(part, strict=False)
+        if net.version != 4:
+            raise ValueError(f"Only IPv4 CIDR blocks are supported: {part}")
+        normalized.append(str(net))
+    return ", ".join(normalized)
+
 def init_db():
     conn = get_db()
     conn.execute("""
@@ -53,11 +67,23 @@ def init_db():
             is_admin INTEGER NOT NULL DEFAULT 0
         )
     """)
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS settings (
+            key TEXT PRIMARY KEY,
+            value TEXT NOT NULL
+        )
+    """)
     cur = conn.execute("SELECT id FROM users WHERE username = ?", (ADMIN_USER,))
     if not cur.fetchone():
         conn.execute(
             "INSERT INTO users (username, password_hash, is_admin) VALUES (?, ?, 1)",
             (ADMIN_USER, hash_password(ADMIN_PASS))
+        )
+    cur_pool = conn.execute("SELECT value FROM settings WHERE key = 'suspended_pool'")
+    if not cur_pool.fetchone():
+        conn.execute(
+            "INSERT INTO settings (key, value) VALUES ('suspended_pool', ?)",
+            (normalize_cidrs(DEFAULT_SUSPENDED_POOL),)
         )
     conn.commit()
     conn.close()
@@ -83,6 +109,9 @@ class CreateUserRequest(BaseModel):
     username: str
     password: str
     is_admin: bool = False
+
+class SuspendedPoolRequest(BaseModel):
+    suspended_pool: str
 
 @app.get("/")
 def serve_ui():
@@ -110,6 +139,30 @@ def login(payload: LoginRequest, request: Request):
 def logout(request: Request):
     request.session.clear()
     return {"status": "ok"}
+
+@app.get("/api/settings/suspended-pool")
+def get_suspended_pool(_: dict = Depends(get_current_user)):
+    conn = get_db()
+    row = conn.execute("SELECT value FROM settings WHERE key = 'suspended_pool'").fetchone()
+    conn.close()
+    pool = row["value"] if row else DEFAULT_SUSPENDED_POOL
+    return {"suspended_pool": pool}
+
+@app.put("/api/settings/suspended-pool")
+def update_suspended_pool(payload: SuspendedPoolRequest, _: dict = Depends(require_admin)):
+    try:
+        cleaned = normalize_cidrs(payload.suspended_pool)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=f"Invalid CIDR format: {exc}")
+    conn = get_db()
+    conn.execute(
+        "INSERT INTO settings (key, value) VALUES ('suspended_pool', ?) "
+        "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+        (cleaned,)
+    )
+    conn.commit()
+    conn.close()
+    return {"status": "updated", "suspended_pool": cleaned}
 
 @app.get("/api/users")
 def list_users(_: dict = Depends(require_admin)):
