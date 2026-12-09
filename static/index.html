@@ -591,11 +591,11 @@
       let diagnosisStyle = "background:#f0fdf4; border-color:#86efac; color:#166534;";
 
       if (suspendedIps.size > 0 && activeIps.size === 0) {
-        diagnosisTitle = "ACCOUNT SUSPENDED (${suspendedPoolLabel} Walled-Garden IP Pool)";
+        diagnosisTitle = `ACCOUNT SUSPENDED (${escapeHtml(suspendedPoolLabel)} Walled-Garden IP Pool)`;
         diagnosisDetail = `Device is exclusively receiving suspended IP address(es) (${[...suspendedIps].join(", ")}). Connectivity is restricted by billing/administrative suspension rather than a physical line fault.`;
         diagnosisStyle = "background:#fef2f2; border-color:#f87171; color:#991b1b;";
       } else if (suspendedIps.size > 0 && activeIps.size > 0) {
-        diagnosisTitle = "SUSPENSION TRANSITION DETECTED (Mixed Active & ${suspendedPoolLabel} IPs)";
+        diagnosisTitle = `SUSPENSION TRANSITION DETECTED (Mixed Active & ${escapeHtml(suspendedPoolLabel)} IPs)`;
         diagnosisDetail = `Device received both active IP(s) (${[...activeIps].join(", ")}) and suspended pool IP(s) (${[...suspendedIps].join(", ")}) during this timeframe—indicating a suspension applied or lifted mid-window.`;
         diagnosisStyle = "background:#fffbeb; border-color:#fcd34d; color:#92400e;";
       } else if (avgLeaseSec !== null && avgLeaseSec < 120 && assignedCount >= 5) {
