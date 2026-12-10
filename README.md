@@ -47,7 +47,7 @@ csr-graylog-search/
 
 ### 1. Clone the Repository
 ```bash
-git clone [https://github.com/byteknighttechnologies/graylog-search.git](https://github.com/byteknighttechnologies/graylog-search.git)
+git clone git@github.com:byteknighttechnologies/graylog-search.git
 cd graylog-search
 ```
 
